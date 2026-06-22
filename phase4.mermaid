@@ -1,0 +1,70 @@
+sequenceDiagram
+    participant User as 👤 Khách hàng
+    participant Browser as 🌐 Browser
+    participant Merchant as 🏪 Merchant Backend (Payment Orchestrator)
+    participant PSP as 🏦 PSP (3DS Server)
+    participant DS as 🔐 Directory Server (Visa/Mastercard)
+    participant ACS as 🏦 ACS (Issuer Bank - Ngân hàng phát hành)
+    
+    Note over User, ACS: === LUỒNG 3-D SECURE 2.x (EMV 3DS 2.2) ===
+    
+    Note over Merchant: Bắt đầu từ Phase 3 (Risk = MEDIUM)
+    
+    Merchant->>Merchant: 1. Tạo 3DS Authentication Request
+    Note right of Merchant: {<br/>  transaction_id, amount, currency,<br/>  card_info (token), browser_info,<br/>  device_fingerprint, user_email,<br/>  shipping_address<br/>}
+    
+    Merchant->>PSP: 2. POST /3ds/authenticate (kèm 3DS data)
+    
+    PSP->>PSP: 3. Xác minh merchant và transaction
+    PSP->>DS: 4. Gửi AReq (Authentication Request) đến Directory Server
+    Note right of DS: AReq = Authentication Request<br/>Chứa: 3DS Server ID, Merchant ID,<br/>Transaction ID, Amount, Card Info
+    
+    DS->>DS: 5. Xác định Issuer (dựa vào BIN/IIN của thẻ)
+    DS->>ACS: 6. Forward AReq đến ACS của Issuer
+    
+    ACS->>ACS: 7. Đánh giá rủi ro của Issuer
+    Note right of ACS: Issuer kiểm tra:<br/>- Lịch sử giao dịch<br/>- Device trust<br/>- Behavioral data
+    
+    alt Risk Assessment của Issuer == LOW
+        ACS->>ACS: 8a. Quyết định Frictionless Flow
+        ACS->>DS: 9a. Trả về ARes (kết quả xác thực thành công)
+        DS->>PSP: 10a. Forward ARes (success)
+        PSP-->>Merchant: 11a. Trả về {3ds_status: "AUTHENTICATED", cavv: "xxx"}
+        Note right of Merchant: 🟢 Giao dịch được xác thực thành công<br/>Không cần User tương tác
+        
+    else Risk Assessment == MEDIUM/HIGH
+        ACS->>ACS: 8b. Yêu cầu Challenge Flow (SCA)
+        ACS->>DS: 9b. Trả về ARes với Challenge URL
+        DS->>PSP: 10b. Forward ARes (challenge required)
+        PSP-->>Merchant: 11b. Trả về {3ds_status: "CHALLENGE_REQUIRED", challenge_url, challenge_token}
+        
+        Merchant-->>Browser: 12. Redirect User đến challenge_url (của ACS)
+        Browser->>User: 13. Hiển thị trang xác thực của Issuer Bank
+        Note right of User: 📱 Trang này do Ngân hàng cung cấp<br/>Thường là nhập OTP SMS, mã PIN,<br/>hoặc xác nhận trên app Mobile Banking
+        
+        User->>ACS: 14. Nhập OTP/xác nhận sinh trắc học
+        ACS->>ACS: 15. Xác minh OTP/Device
+        
+        alt Xác thực thành công
+            ACS->>ACS: 16a. Ký vào kết quả xác thực (RSA/ECDSA)
+            ACS->>DS: 17a. Gửi CRes (Challenge Result) với chữ ký
+            DS->>PSP: 18a. Forward CRes (signed)
+            PSP-->>Merchant: 19a. Trả về {3ds_status: "AUTHENTICATED", cavv: "xxx", ds_signature}
+            Merchant->>Merchant: 20a. Verify chữ ký của DS trên CRes
+            Note right of Merchant: 🟢 Non-repudiation cho 3DS result
+            
+        else Xác thực thất bại
+            ACS->>DS: 16b. Gửi CRes (thất bại)
+            DS->>PSP: 17b. Forward CRes
+            PSP-->>Merchant: 18b. Trả về {3ds_status: "AUTH_FAILED", error_code}
+            Merchant-->>Browser: 19b. Hiển thị lỗi "Xác thực thất bại"
+            Browser-->>User: 20b. Yêu cầu thử lại hoặc chọn phương thức khác
+        end
+        
+        Browser-->>Merchant: 21. (Trả lại flow) Redirect về merchant với status
+    end
+    
+    Merchant->>Merchant: 22. Lưu 3DS result vào DB (có chữ ký)
+    Note right of Merchant: ✅ Phase 4 hoàn tất<br/>Nếu authenticated → tiếp tục Phase 5<br/>Nếu failed → hủy giao dịch
+    
+    Note over Merchant: 🔑 Các thông số 3DS 2.x quan trọng:<br/>- CAVV = Cardholder Authentication Verification Value (chữ ký của Issuer)<br/>- ECI = Electronic Commerce Indicator (độ tin cậy)<br/>- DS Signature = Chữ ký của Directory Server (non-repudiation)<br/>- Transaction ID = Duy nhất cho mỗi 3DS session

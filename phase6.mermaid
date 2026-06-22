@@ -1,0 +1,92 @@
+sequenceDiagram
+    participant Recon as 📊 Reconciliation Worker
+    participant PSP as 🏦 PSP Server
+    participant HSM as 🔐 HSM/KMS
+    participant DB as 🗄️ PostgreSQL
+    participant Queue as 📨 Kafka
+    participant Email as ✉️ Email Service
+    participant Monitor as 📈 Monitoring (Prometheus)
+    
+    Note over Recon, Monitor: === PHASE 6: RECONCILIATION & SETTLEMENT ===
+    
+    Note over Recon: Chạy định kỳ (mỗi 6 giờ hoặc cuối ngày)
+    
+    Recon->>Recon: 1. Khởi tạo reconciliation cycle (batch_id = "REC-2026-06-21")
+    
+    Recon->>PSP: 2. GET /reports/settlement?date=2026-06-21 (mTLS + HMAC)
+    Note right of PSP: PSP trả về settlement report (CSV/JSON)<br/>có chữ ký của PSP (JWS)
+    
+    PSP-->>Recon: 3. Trả về settlement_report + psp_jws_signature
+    
+    Recon->>Recon: 4. Verify JWS signature của PSP
+    Note right of Recon: Dùng Public Key của PSP để xác minh<br/>Report không bị giả mạo
+    
+    alt Signature không hợp lệ
+        Recon->>Monitor: 5a. Alert: "PSP report tampered!"
+        Monitor->>Monitor: 6a. Gửi alert đến On-call engineer (PagerDuty/Slack)
+        Note right of Recon: 🚨 Dừng reconciliation
+    else Signature hợp lệ
+        Recon->>Recon: 5b. Parse settlement_report
+        Note right of Recon: Report chứa:<br/>- transaction_id, amount, fee,<br/>- settlement_amount, timestamp,<br/>- settlement_status (settled/pending/failed)
+    end
+    
+    Recon->>DB: 6. Lấy tất cả transaction đã capture trong ngày
+    DB-->>Recon: 7. Trả về list transactions (encrypted)
+    
+    Recon->>Recon: 8. [Envelope Decryption] Giải mã từng transaction
+    Note right of Recon: Sử dụng KMS để unwrap DEK<br/>→ giải mã transaction_data
+    
+    loop Mỗi transaction trong DB
+        Recon->>Recon: 9. So khớp với settlement_report
+        Note right of Recon: Kiểm tra:<br/>- transaction_id có trong report?<br/>- amount có khớp?<br/>- settlement_amount = amount - fee?
+        
+        alt Khớp hoàn toàn
+            Recon->>DB: 10a. UPDATE transactions SET reconciliation_status = 'MATCHED'
+            
+        else Số tiền không khớp
+            Recon->>DB: 10b. UPDATE transactions SET reconciliation_status = 'DISCREPANCY'
+            Recon->>Monitor: 10c. Alert: "Amount mismatch for transaction {id}"
+            
+        else Transaction missing trong report
+            Recon->>DB: 10d. UPDATE transactions SET reconciliation_status = 'MISSING_IN_REPORT'
+            Recon->>Recon: 10e. Gửi yêu cầu investigation đến PSP
+        end
+    end
+    
+    Recon->>Recon: 11. Tạo Reconciliation Summary
+    Note right of Recon: {<br/>  total_transactions: 1543,<br/>  matched: 1521,<br/>  discrepancies: 18,<br/>  missing: 4<br/>}
+    
+    Recon->>HSM: 12. Yêu cầu ký Reconciliation Report (Non-repudiation)
+    HSM-->>Recon: 13. Trả về signature
+    Recon->>DB: 14. Lưu reconciled_report (có chữ ký HSM)
+    
+    Recon->>Queue: 15. Push event "reconciliation_completed" (batch_id, summary)
+    Queue->>Monitor: 16. [Consumer] Gửi metrics đến Prometheus
+    
+    Recon->>Email: 17. Gửi email summary đến finance team (có signed report)
+    
+    Note over Recon: === SETTLEMENT (GIẢI QUYẾT TIỀN) ===
+    
+    Note over Recon: Sau khi đối soát, bắt đầu quy trình settlement
+    
+    Recon->>PSP: 18. POST /settlement/request (yêu cầu giải ngân)
+    Note right of Recon: Yêu cầu PSP chuyển tiền vào tài khoản merchant
+    
+    PSP-->>Recon: 19. Trả về settlement_id + status: "PROCESSING"
+    
+    Recon->>DB: 20. Lưu settlement_request (đang chờ)
+    
+    Note over PSP: PSP xử lý chuyển tiền (có thể mất 1-3 ngày)
+    
+    PSP->>Recon: 21. [Webhook] POST /webhooks/settlement_completed
+    Note right of PSP: Webhook có chữ ký HMAC của PSP<br/>(dùng Shared Secret để verify)
+    
+    Recon->>Recon: 22. Verify HMAC webhook signature
+    
+    Recon->>DB: 23. UPDATE settlement_request SET status = 'COMPLETED'
+    Recon->>DB: 24. UPDATE transactions SET settlement_date = NOW()
+    
+    Recon->>Monitor: 25. Gửi event "settlement_completed" (với metrics)
+    Monitor->>Monitor: 26. Cập nhật dashboard (Grafana)
+    
+    Note over Recon: ✅ Phase 6 hoàn tất<br/>Reconciliation & Settlement thành công

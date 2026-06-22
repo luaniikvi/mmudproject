@@ -1,0 +1,47 @@
+sequenceDiagram
+    participant User as 👤 Khách hàng
+    participant Browser1 as 🌐 Browser (Laptop)
+    participant Browser2 as 📱 Browser (Phone)
+    participant Auth as 🔑 Auth Service
+    participant DB as 🗄️ PostgreSQL
+    participant Cache as ⚡ Redis
+    
+    Note over User, Cache: === QUẢN LÝ SESSION ĐA THIẾT BỊ ===
+    
+    User->>Browser1: 1. Đăng nhập trên Laptop (như Phase 0A)
+    Auth->>DB: 2. Lưu session: device_id="laptop", user_agent="Chrome/Windows"
+    
+    User->>Browser2: 3. Đăng nhập trên Phone (như Phase 0A)
+    Auth->>DB: 4. Lưu session: device_id="phone", user_agent="Safari/iOS"
+    
+    Auth->>User: 5. Gửi email: "Có thiết bị mới đăng nhập vào tài khoản"
+    
+    Note over User: === REVOKE TẤT CẢ SESSION (SECURITY) ===
+    
+    User->>Browser1: 6. Truy cập trang Settings → "Đăng xuất tất cả thiết bị"
+    Browser1->>Auth: 7. POST /api/auth/revoke-all
+    
+    Auth->>Auth: 8. Xác thực request (Access Token hợp lệ)
+    Auth->>DB: 9. UPDATE refresh_tokens SET revoked = true WHERE user_id = ?
+    Auth->>Cache: 10. Xóa tất cả session trong Redis: session:{user_id}:*
+    Auth->>Cache: 11. Blacklist tất cả Access Token đang active
+    
+    Auth-->>Browser1: 12. ✅ Đã đăng xuất tất cả thiết bị
+    
+    Note over Browser2: Browser2 vẫn đang mở, nhưng Access Token đã bị blacklist
+    Browser2->>API: 13. Gửi request với Access Token cũ
+    API->>Cache: 14. Kiểm tra blacklist: token đã bị revoke
+    API-->>Browser2: 15. ❌ 401 Unauthorized → Yêu cầu đăng nhập lại
+    Browser2->>User: 16. Chuyển đến trang /login
+    
+    Note over User: === SESSION TIMEOUT (TỰ ĐỘNG HẾT HẠN) ===
+    
+    Note over User, Cache: 17. User không hoạt động trong 30 phút
+    Cache->>Cache: 18. Session TTL tự động hết hạn (Redis eviction)
+    DB->>DB: 19. Refresh Token tự động hết hạn sau 30 ngày
+    
+    Note over Browser: 20. User quay lại trang sau 45 phút
+    Browser->>Auth: 21. Gửi refresh token (còn hạn)
+    Auth->>Cache: 22. ❌ Session không còn trong Redis
+    Auth-->>Browser: 23. Yêu cầu đăng nhập lại (cho phép refresh token vẫn active)
+    Note right of Auth: 🔄 Refresh token vẫn hợp lệ,<br/>nên user chỉ cần login lại (password + 2FA nếu cần)

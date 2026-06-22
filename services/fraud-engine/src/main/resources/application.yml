@@ -1,0 +1,49 @@
+# ============================================================================
+# Fraud Engine — Phase 3: Rule Engine + Scoring
+# ============================================================================
+server:
+  port: ${FRAUD_ENGINE_PORT:8085}
+
+spring:
+  application:
+    name: fraud-engine
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:payment_gateway}
+    username: ${POSTGRES_USER:payment_user}
+    password: ${POSTGRES_PASSWORD:payment_pass_2024}
+    hikari:
+      maximum-pool-size: 5
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:redis_pass_2024}
+
+# Fraud detection thresholds
+fraud:
+  velocity:
+    max-tx-per-5min: 3
+    max-tx-per-hour: 10
+    max-tx-per-day: 30
+  amount:
+    high-value-threshold: 1000.00
+    max-daily-total: 5000.00
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.payment: DEBUG

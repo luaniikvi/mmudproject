@@ -1,0 +1,47 @@
+sequenceDiagram
+    participant User as 👤 Khách hàng
+    participant Browser as 🌐 Browser (FE App)
+    participant PSP_CDN as 📦 PSP CDN (Stripe.js)
+    participant PSP_HSM as 🔐 PSP HSM
+    participant PSP_Server as 🏦 PSP Server
+    
+    Note over User, PSP_Server: === PHASE 1: KHỞI TẠO & LẤY EPHEMERAL TOKEN ===
+    
+    User->>Browser: 1. Truy cập trang checkout
+    Browser->>Browser: 2. Load ứng dụng React/Next.js
+    Browser->>PSP_CDN: 3. Tải PSP SDK (Stripe.js v4 / Adyen.js)
+    PSP_CDN-->>Browser: 4. Trả về SDK (có Subresource Integrity - SRI)
+    
+    Browser->>Browser: 5. Khởi tạo SDK với Public Key của PSP (từ env)
+    Browser->>Browser: 6. Tạo Hosted Fields Form trong iframe sandboxed
+    
+    Note over Browser, PSP_Server: ⚠️ Iframe nằm trên domain của PSP (same-origin policy)<br/>Merchant JS KHÔNG thể truy cập DOM bên trong
+    
+    Browser->>PSP_Server: 7. Yêu cầu session ID cho phiên thanh toán
+    PSP_Server->>PSP_Server: 8. Tạo session (TTL = 30 phút)
+    PSP_Server-->>Browser: 9. Trả về session_id + public_key (cho mã hóa client-side)
+    
+    User->>Browser: 10. Nhập số thẻ, CVV, hạn vào Hosted Fields
+    Browser->>Browser: 11. [Client-side] Tạo DEK (AES-256-GCM) ngẫu nhiên
+    Browser->>Browser: 12. Mã hóa PAN bằng DEK (AES-256-GCM)
+    Browser->>Browser: 13. Mã hóa DEK bằng Public Key của PSP (RSA-OAEP / ECIES)
+    
+    Note right of Browser: 🔐 Envelope Encryption ngay tại client<br/>PAN không bao giờ xuất hiện dưới dạng plaintext
+    
+    Browser->>PSP_Server: 14. Gửi {session_id, encrypted_PAN, encrypted_DEK, card_metadata}
+    PSP_Server->>PSP_HSM: 15. Giải mã DEK bằng Private Key (trong HSM)
+    PSP_HSM-->>PSP_Server: 16. Trả về DEK (chỉ tồn tại trong RAM an toàn)
+    PSP_Server->>PSP_Server: 17. Giải mã PAN bằng DEK (trong secure memory)
+    
+    PSP_Server->>PSP_Server: 18. Tạo Payment Token (thay thế PAN)
+    Note right of PSP_Server: Token có thể là:<br/>- Random token (vault-based)<br/>- Format-preserving token (FPE)<br/>- Network token (của Visa/Mastercard)
+    
+    PSP_Server->>PSP_Server: 19. Tạo Ephemeral Token (Nonce - 1 lần dùng)
+    Note right of PSP_Server: 🔑 Ephemeral Token:<br/>- TTL = 5 phút<br/>- Chỉ dùng 1 lần<br/>- Bind với session_id và amount
+    
+    PSP_Server-->>Browser: 20. Trả về ephemeral_token + token_expiry
+    
+    Browser->>Browser: 21. Lưu ephemeral_token vào memory (không lưu localStorage/IndexedDB)
+    Browser-->>User: 22. Hiển thị form thanh toán sẵn sàng
+    
+    Note over Browser: ✅ Phase 1 hoàn tất<br/>PAN đã được token hóa thành ephemeral_token

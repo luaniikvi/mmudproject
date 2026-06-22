@@ -1,0 +1,126 @@
+sequenceDiagram
+    participant User as 👤 Khách hàng
+    participant Browser as 🌐 Browser
+    participant API as 🚪 API Gateway
+    participant Auth as 🔑 Auth Service
+    participant DB as 🗄️ PostgreSQL
+    participant Cache as ⚡ Redis (Session Store)
+    participant HSM as 🔐 HSM/KMS
+    
+    Note over User, HSM: === PHASE 0A: ĐĂNG NHẬP LẦN ĐẦU (LOGIN) ===
+    
+    User->>Browser: 1. Truy cập trang /login
+    Browser->>User: 2. Hiển thị form đăng nhập (email + password)
+    User->>Browser: 3. Nhập credentials
+    
+    Browser->>Browser: 4. [Client-side] Hash password bằng SHA-256 + Salt
+    Note right of Browser: 🔐 Password không bao giờ gửi plaintext<br/>Chỉ gửi hash(password + salt) + salt
+    
+    Browser->>API: 5. POST /api/auth/login (email, hash, salt, device_fingerprint)
+    
+    API->>API: 6. Rate limiting (chống brute-force)
+    API->>Auth: 7. Forward request (mTLS + Internal HMAC)
+    
+    Auth->>DB: 8. Lấy user record (email)
+    DB-->>Auth: 9. Trả về {user_id, password_hash, salt, mfa_secret}
+    
+    Auth->>Auth: 10. Tính hash(password_input + salt) và so sánh với password_hash
+    
+    alt Sai password
+        Auth->>Cache: 11a. INCR failed_login_attempts:{user_id}
+        Auth-->>User: 12a. ❌ "Sai email hoặc mật khẩu" (generic message)
+    else Đúng password
+        Auth->>Auth: 11b. Kiểm tra MFA (nếu enabled)
+        alt MFA enabled
+            Auth->>Auth: 12b. Tạo MFA challenge
+            Auth-->>User: 13b. Yêu cầu nhập OTP (SMS/Authenticator App)
+            User->>Auth: 14b. Nhập OTP
+            Auth->>Auth: 15b. Xác minh OTP (TOTP)
+        end
+        
+        Auth->>Auth: 16. Tạo Session
+        Note right of Auth: Session Data:<br/>- user_id, email, roles<br/>- device_fingerprint<br/>- ip_address, user_agent<br/>- login_timestamp
+        
+        Auth->>HSM: 17. Tạo JWT Access Token (Signed by HSM)
+        Note right of HSM: 🔑 Access Token (JWT):<br/>Header: {alg:"ES256", kid:"hsm-auth-01"}<br/>Payload: {sub: user_id, roles: [...], exp: 15m}<br/>Signature: [ký bởi HSM]
+        
+        Auth->>Auth: 18. Tạo Refresh Token (Random UUID, lưu trong DB)
+        Note right of Auth: Refresh Token:<br/>- UUID v4 (192-bit entropy)<br/>- Hashed trong DB (SHA-256)<br/>- TTL = 30 days
+        
+        Auth->>DB: 19. Lưu Refresh Token (hashed) + device_fingerprint
+        Auth->>Cache: 20. Lưu Session vào Redis
+        Note right of Cache: Redis Key: session:{user_id}:{device_id}<br/>TTL = 15 phút (có thể extend)
+        
+        Auth-->>API: 21. Trả về {access_token, refresh_token, expires_in}
+        API-->>Browser: 22. Trả về tokens
+        
+        Browser->>Browser: 23. Lưu tokens vào Memory (không lưu localStorage)
+        Note right of Browser: ⚠️ Lưu trong memory vì:<br/>- localStorage bị XSS tấn công<br/>- HttpOnly cookie lưu refresh token
+        
+        Browser->>Cookie: 24. Lưu Refresh Token vào HttpOnly Cookie (Secure, SameSite=Strict)
+        Browser-->>User: 25. ✅ Đăng nhập thành công → Redirect đến /dashboard
+    end
+
+    Note over User, HSM: === PHASE 0B: KHỞI ĐỘNG LẠI TRÌNH DUYỆT (REFRESH SESSION) ===
+    
+    User->>Browser: 26. Mở lại tab, trình duyệt khởi động lại
+    Browser->>Browser: 27. Khởi tạo ứng dụng (React/Next.js)
+    Browser->>Browser: 28. Kiểm tra: Access Token trong memory? ❌ Không có
+    
+    Browser->>Cookie: 29. Lấy Refresh Token từ HttpOnly Cookie
+    Note right of Browser: 🍪 Refresh Token tự động gửi kèm request<br/>(do browser gửi với mọi request đến domain)
+    
+    Browser->>API: 30. GET /api/auth/refresh (kèm Refresh Token cookie)
+    
+    API->>Auth: 31. Forward request (kèm refresh_token từ cookie)
+    
+    Auth->>Auth: 32. Hash refresh_token (SHA-256)
+    Auth->>DB: 33. Tìm refresh_token đã hash
+    DB-->>Auth: 34. Trả về {user_id, device_fingerprint, expires_at}
+    
+    alt Refresh Token không tồn tại hoặc đã hết hạn
+        Auth-->>User: 35a. ❌ 401 Unauthorized → Yêu cầu đăng nhập lại
+        User->>Auth: 36a. Chuyển đến trang /login
+    else Refresh Token hợp lệ
+        Auth->>Auth: 35b. Kiểm tra device_fingerprint có khớp không?
+        
+        alt Device khác (đăng nhập từ trình duyệt mới)
+            Auth->>Auth: 36b. Gửi email cảnh báo "Đăng nhập từ thiết bị mới"
+            Auth->>Auth: 37b. Yêu cầu xác nhận (2FA step-up)
+            Note right of Auth: 🔐 Step-up authentication<br/>- Gửi OTP đến email/SMS<br/>- User phải nhập OTP để tiếp tục
+        else Device khớp
+            Auth->>Auth: 36c. Bỏ qua bước xác thực lại
+        end
+        
+        Auth->>HSM: 37. Tạo Access Token mới (Signed by HSM)
+        HSM-->>Auth: 38. Trả về access_token
+        
+        Auth->>Cache: 39. Cập nhật session trong Redis (gia hạn TTL)
+        
+        Auth-->>API: 40. Trả về {new_access_token, expires_in}
+        API-->>Browser: 41. Trả về access_token mới
+        
+        Browser->>Browser: 42. Lưu access_token vào memory
+        Browser-->>User: 43. ✅ Tự động đăng nhập (không cần nhập lại password)
+        Note right of Browser: 🔄 User có thể tiếp tục thanh toán<br/>như đã đăng nhập từ trước
+    end
+
+    Note over User, HSM: === PHASE 0C: ĐĂNG XUẤT (LOGOUT) ===
+    
+    User->>Browser: 44. Nhấn nút "Đăng xuất"
+    Browser->>API: 45. POST /api/auth/logout (kèm Access Token)
+    
+    API->>Auth: 46. Forward request (mTLS)
+    
+    Auth->>Auth: 47. Xác thực Access Token (kiểm tra HSM signature)
+    Auth->>DB: 48. Xóa Refresh Token khỏi DB (revoke)
+    Auth->>Cache: 49. Xóa Session khỏi Redis (invalidate)
+    
+    Auth->>Cache: 50. Thêm Access Token vào Blacklist (Redis)
+    Note right of Cache: Redis Key: blacklist:{access_token_jti}<br/>TTL = expires_in của token
+    
+    Auth-->>Browser: 51. ✅ Đăng xuất thành công
+    
+    Browser->>Browser: 52. Xóa Access Token khỏi memory
+    Browser->>Browser: 53. Clear Cookie (refresh token)
+    Browser-->>User: 54. Redirect đến trang /login

@@ -1,0 +1,81 @@
+# ============================================================================
+# Auth Service — Phase 0A-D: Login, Register, Refresh, Logout, MFA
+# ============================================================================
+server:
+  port: ${AUTH_SERVICE_PORT:8081}
+
+spring:
+  application:
+    name: auth-service
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:payment_gateway}
+    username: ${POSTGRES_USER:payment_user}
+    password: ${POSTGRES_PASSWORD:payment_pass_2024}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:redis_pass_2024}
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 4
+          min-idle: 1
+
+# JWT Configuration
+jwt:
+  access-token-expiry: ${JWT_ACCESS_TOKEN_EXPIRY_SECONDS:900}
+  refresh-token-expiry-days: ${JWT_REFRESH_TOKEN_EXPIRY_DAYS:30}
+  issuer: payment-gateway
+
+# HSM Configuration (SoftHSM via PKCS#11)
+hsm:
+  mode: ${HSM_MODE:soft}  # 'soft' uses in-app keys (no PKCS#11) for dev
+  pkcs11:
+    library: /usr/lib/softhsm/libsofthsm2.so
+    slot: 0
+    user-pin: ${HSM_USER_PIN:87654321}
+    token-label: ${HSM_TOKEN_LABEL:PaymentGatewayToken}
+
+# Security
+security:
+  password:
+    algorithm: SHA-256
+  mfa:
+    issuer: PaymentGateway
+    totp-step-seconds: 30
+    totp-digits: 6
+  brute-force:
+    max-attempts: 5
+    lockout-duration-minutes: 15
+
+# Actuator
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+logging:
+  level:
+    com.payment: DEBUG
+    org.springframework.security: INFO

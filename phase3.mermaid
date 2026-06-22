@@ -1,0 +1,21 @@
+sequenceDiagram
+    participant Fraud as 🤖 Fraud Engine
+    participant DB as 🗄️ PostgreSQL
+    participant Cache as ⚡ Redis
+    
+    Note over Fraud, Cache: === FRAUD ENGINE VỚI USER CONTEXT ===
+    
+    Fraud->>Fraud: 1. Nhận request {user_id, amount, device_fp}
+    
+    Fraud->>DB: 2. Lấy lịch sử giao dịch của user (30 ngày)
+    DB-->>Fraud: 3. Trả về {transaction_count, avg_amount, chargeback_rate}
+    
+    Fraud->>Cache: 4. Kiểm tra user có bị block tạm thời không?
+    Note right of Cache: Redis Key: block:{user_id}<br/>Set khi: fraud_score > 0.9<br/>TTL = 24 hours
+    Cache-->>Fraud: 5. ✅ User không bị block
+    
+    Fraud->>Cache: 6. Velocity Check (per user)
+    Note right of Cache: Count transactions trong:<br/>- 5 phút<br/>- 1 giờ<br/>- 24 giờ
+    Cache-->>Fraud: 7. Trả về counts
+    
+    Note over Fraud: Nếu user đã đăng nhập, fraud scoring chính xác hơn:<br/>- Biết được user có lịch sử tốt không<br/>- Áp dụng các rules đặc thù per user<br/>- Nếu user mới → tăng fraud_score

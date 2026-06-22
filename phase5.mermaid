@@ -1,0 +1,61 @@
+sequenceDiagram
+    participant Payment as 💳 Payment Orchestrator
+    participant PSP as 🏦 PSP Server
+    participant HSM as 🔐 HSM/KMS
+    participant DB as 🗄️ PostgreSQL
+    participant Cache as ⚡ Redis
+    participant Queue as 📨 Kafka
+    participant Recon as 📊 Reconciliation Worker
+    
+    Note over Payment, Recon: === PHASE 5: CAPTURE & LƯU TRỮ (SAVE) ===
+    
+    Note over Payment: Tiếp tục từ Phase 3 (Fraud LOW) hoặc Phase 4 (3DS authenticated)
+    
+    Payment->>Payment: 1. Chuẩn bị payload capture
+    Note right of Payment: {<br/>  order_id: "ord_xxx",<br/>  ephemeral_token: "tok_ephem_xxx",<br/>  amount: 99.99,<br/>  currency: "USD",<br/>  3ds_result: {cavv, eci, ds_signature}<br/>}
+    
+    Payment->>PSP: 2. POST /payments/capture (mTLS + API Key)
+    Note right of PSP: PSP kiểm tra ephemeral_token<br/>-> Chuyển thành PAN (nội bộ)<br/>-> Gửi sang Acquirer/Issuer
+    
+    PSP->>PSP: 3. Xử lý capture qua Card Network
+    PSP-->>Payment: 4. Trả về {transaction_id, status: "SUCCESS", psp_signature}
+    
+    Note right of PSP: psp_signature = Chữ ký của PSP<br/>xác nhận giao dịch hợp lệ
+    
+    Payment->>Payment: 5. Tạo Internal Signed Receipt (JWS)
+    Note right of Payment: Dữ liệu ký:<br/>order_id, transaction_id, amount, timestamp<br/>Thuật toán: ECDSA-SHA256 (HSM)
+    
+    Payment->>HSM: 6. Yêu cầu ký receipt data (hash)
+    HSM->>HSM: 7. Tính signature bằng Private Key (trong HSM)
+    HSM-->>Payment: 8. Trả về signature (DER)
+    
+    Payment->>Payment: 9. Tạo JWS Receipt
+    Note right of Payment: JWS = Header.Payload.Signature<br/>Payload = transaction data (base64)<br/>Signature = từ HSM
+    
+    Payment->>Payment: 10. Envelope Encryption cho transaction data
+    Note right of Payment: 🔐 Envelope Encryption:<br/>1. Sinh DEK (AES-256-GCM)<br/>2. Mã hóa transaction_data bằng DEK<br/>3. Mã hóa DEK bằng KMS Master Key<br/>4. Lưu cả ciphertext + encrypted_DEK
+    
+    Payment->>DB: 11. Lưu transaction record (encrypted)
+    Note right of DB: {<br/>  id, order_id, amount,<br/>  encrypted_data: "ciphertext",<br/>  encrypted_dek: "wrapped_key",<br/>  signed_receipt_jws: "...",<br/>  psp_transaction_id,<br/>  status: "CAPTURED"<br/>}
+    
+    Payment->>Cache: 12. Xóa ephemeral_token khỏi cache (đã dùng)
+    
+    Payment->>Queue: 13. Push event "transaction_captured" vào Kafka
+    Note right of Queue: Event: {<br/>  transaction_id, order_id,<br/>  amount, timestamp,<br/>  signed_receipt: JWS<br/>}
+    
+    Payment-->>API: 14. Trả về success (transaction_id, signed_receipt)
+    
+    Note over Payment, Recon: === XỬ LÝ BẤT ĐỒNG BỘ (ASYNC) ===
+    
+    Queue->>Recon: 15. Consumer nhận event (commit offset)
+    Recon->>Recon: 16. Verify JWS receipt signature (bằng Public Key của Payment service)
+    Note right of Recon: Nếu signature không hợp lệ → alert ngay
+    
+    Recon->>Recon: 17. Envelope Encryption (DEK decrypt)
+    Note right of Recon: 1. Lấy encrypted_DEK từ DB<br/>2. Gọi KMS để giải mã DEK<br/>3. Dùng DEK giải mã transaction_data
+    
+    Recon->>DB: 18. Lưu transaction vào Data Warehouse (cho reporting)
+    Recon->>DB: 19. Cập nhật order status: COMPLETED
+    Recon->>Queue: 20. Push event "send_receipt_email"
+    
+    Note over Payment: ✅ Phase 5 hoàn tất<br/>Transaction đã được capture và lưu trữ an toàn

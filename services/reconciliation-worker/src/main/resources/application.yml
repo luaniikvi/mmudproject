@@ -1,0 +1,54 @@
+# ============================================================================
+# Reconciliation Worker — Phase 6: Settlement Matching & Reports
+# ============================================================================
+server:
+  port: ${RECONCILIATION_SERVICE_PORT:8084}
+
+spring:
+  application:
+    name: reconciliation-worker
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:payment_gateway}
+    username: ${POSTGRES_USER:payment_user}
+    password: ${POSTGRES_PASSWORD:payment_pass_2024}
+    hikari:
+      maximum-pool-size: 5
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: reconciliation-worker
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.payment.common.*,com.payment.reconciliation.*"
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+# Reconciliation schedule (cron: every 6 hours)
+reconciliation:
+  schedule: "0 0 */6 * * *"
+  settlement-report-dir: /tmp/settlement_reports
+
+# HSM for signing reconciliation reports
+hsm:
+  mode: ${HSM_MODE:soft}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.payment: DEBUG

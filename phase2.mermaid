@@ -1,0 +1,27 @@
+sequenceDiagram
+    participant Browser as 🌐 Browser
+    participant API as 🚪 API Gateway
+    participant Auth as 🔑 Auth Service
+    participant Cache as ⚡ Redis
+    participant Order as 📦 Order Service
+    
+    Note over Browser, Order: === TẠO ĐƠN HÀNG (VỚI AUTHENTICATION) ===
+    
+    Browser->>API: 1. POST /api/orders (kèm Access Token trong Header)
+    Note right of Browser: Authorization: Bearer {access_token}
+    
+    API->>API: 2. Trích xuất Access Token từ Header
+    API->>Auth: 3. Verify Access Token (gọi Auth Service)
+    
+    alt Access Token không hợp lệ
+        API-->>Browser: ❌ 401 Unauthorized
+        Browser->>Browser: Tự động refresh (Phase 0B)
+    else Access Token hợp lệ
+        Auth-->>API: 4. Trả về {user_id, email, roles}
+        
+        API->>Cache: 5. Kiểm tra Session còn active không?
+        Cache-->>API: 6. ✅ Session active
+        
+        API->>Order: 7. Forward request (kèm user_id)
+        Note right of Order: Order Service dùng user_id để:<br/>- Lưu order (order.user_id)<br/>- Kiểm tra giới hạn số lượng (per user)<br/>- Áp dụng các ưu đãi cá nhân hóa
+    end

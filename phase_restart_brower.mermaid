@@ -1,0 +1,24 @@
+flowchart TD
+    A[User mở lại trình duyệt] --> B{Trình duyệt có cookie?}
+    B -->|Có Refresh Token| C[Gửi refresh request]
+    B -->|Không| D[Redirect đến trang login]
+    
+    C --> E{Refresh Token hợp lệ?}
+    E -->|Hợp lệ| F{Tài khoản còn active?}
+    E -->|Hết hạn| D
+    
+    F -->|Active| G[HSM tạo Access Token mới]
+    F -->|Bị khóa| D
+    
+    G --> H[Lưu Access Token vào memory]
+    H --> I[User tiếp tục thanh toán]
+    
+    I --> J{Access Token hết hạn?}
+    J -->|Hết hạn| K[Gọi refresh endpoint tự động]
+    J -->|Còn hạn| L[Gọi API bình thường]
+    
+    K --> E
+    
+    D --> M[User nhập lại password + 2FA]
+    M --> N[Tạo session mới]
+    N --> G

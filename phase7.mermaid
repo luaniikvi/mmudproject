@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant Queue as 📨 Kafka
+    participant Email as ✉️ Email Service
+    participant DB as 🗄️ PostgreSQL
+    
+    Note over Queue, DB: === GỬI RECEIPT VỚI USER CONTEXT ===
+    
+    Queue->>Email: 1. Nhận event {transaction_id, user_id, receipt}
+    
+    Email->>DB: 2. Lấy user info (email, name, preferences)
+    DB-->>Email: 3. Trả về {email, name, preferred_language}
+    
+    Email->>Email: 4. Tạo receipt đa ngôn ngữ (dựa theo preferred_language)
+    
+    Email->>Email: 5. Lưu receipt vào object storage (có ACL cho user)
+    Note right of Email: S3 Path: receipts/{user_id}/{year}/{month}/{receipt_id}.pdf
+    
+    Email->>Email: 6. Gửi email đến user (với attachment)

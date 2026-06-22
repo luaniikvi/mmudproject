@@ -1,0 +1,318 @@
+# ============================================================================
+# Docker Compose — Payment Gateway PoC Infrastructure
+# ============================================================================
+
+services:
+
+  # ==========================================================================
+  # POSTGRESQL 16 — Primary data store
+  # ==========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: payment-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payment_gateway}
+      POSTGRES_USER: ${POSTGRES_USER:-payment_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payment_pass_2024}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payment_user} -d ${POSTGRES_DB:-payment_gateway}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # REDIS 7 — Session store, rate limiting, token blacklist, cache
+  # ==========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: payment-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:-redis_pass_2024}
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+      --appendfsync everysec
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_pass_2024}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # APACHE KAFKA — Async event bus (reconciliation, notifications, audit)
+  # Using KRaft mode (no Zookeeper required) — Kafka 3.7+
+  # ==========================================================================
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: payment-kafka
+    restart: unless-stopped
+    environment:
+      # KRaft mode configuration
+      KAFKA_NODE_ID: ${KAFKA_BROKER_ID:-1}
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Listeners
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Topic auto-creation
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      # Retention
+      KAFKA_LOG_RETENTION_HOURS: 72
+    ports:
+      - "${KAFKA_PORT:-9092}:9092"
+      - "${KAFKA_CONTROLLER_PORT:-9093}:9093"
+    volumes:
+      - kafka_data:/var/lib/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 9092 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # SoftHSM2 — Software HSM emulator for cryptographic operations
+  # Used for: JWT signing, receipt signing, key wrapping/unwrapping
+  # Token directory is shared via volume with application services
+  # ==========================================================================
+  softhsm:
+    build:
+      context: ./softhsm
+      dockerfile: Dockerfile
+    container_name: payment-softhsm
+    restart: unless-stopped
+    environment:
+      SOFTHSM2_CONF: /softhsm/config/softhsm2.conf
+      HSM_TOKEN_LABEL: ${HSM_TOKEN_LABEL:-PaymentGatewayToken}
+      HSM_SO_PIN: ${HSM_SO_PIN:-12345678}
+      HSM_USER_PIN: ${HSM_USER_PIN:-87654321}
+    volumes:
+      - softhsm_tokens:/var/lib/softhsm/tokens
+      - softhsm_config:/softhsm/config
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # Stripe CLI — Webhook forwarding for local development
+  # Docs: https://stripe.com/docs/stripe-cli
+  # ==========================================================================
+  stripe-cli:
+    image: stripe/stripe-cli:latest
+    container_name: payment-stripe-cli
+    restart: unless-stopped
+    command:
+      [
+        "listen",
+        "--api-key", "${STRIPE_SECRET_KEY}",
+        "--device-name", "payment-gateway-poc",
+        "--forward-to", "http://payment-orchestrator:8083/webhooks/stripe"
+      ]
+    networks:
+      - payment-network
+    # Stripe CLI requires live API key. Comment out if not available;
+    # use Stripe Dashboard → Webhooks → "Send test webhook" instead.
+    profiles:
+      - stripe-webhook
+
+  # ==========================================================================
+  # Kafdrop — Kafka UI for debugging topics/messages
+  # Access at: http://localhost:9000
+  # ==========================================================================
+  kafdrop:
+    image: obsidiandynamics/kafdrop:latest
+    container_name: payment-kafdrop
+    restart: unless-stopped
+    environment:
+      KAFKA_BROKERCONNECT: kafka:9092
+      JVM_OPTS: "-Xms32M -Xmx64M"
+      SERVER_SERVLET_CONTEXTPATH: "/"
+    ports:
+      - "9000:9000"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    profiles:
+      - tools
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # PgAdmin — PostgreSQL GUI (optional, for debugging)
+  # Access at: http://localhost:5050
+  # Login: admin@payment.local / admin
+  # ==========================================================================
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: payment-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@payment.local
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - tools
+    networks:
+      - payment-network
+
+  # ==========================================================================
+  # APPLICATION SERVICES
+  # ==========================================================================
+
+  auth-service:
+    build:
+      context: ../services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: auth-service
+    container_name: payment-auth
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8081"
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      HSM_MODE: soft
+    ports:
+      - "${AUTH_SERVICE_PORT:-8081}:8081"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks:
+      - payment-network
+
+  order-service:
+    build:
+      context: ../services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: order-service
+    container_name: payment-order
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8082"
+      POSTGRES_HOST: postgres
+      AUTH_SERVICE_URL: http://auth-service:8081
+    ports:
+      - "${ORDER_SERVICE_PORT:-8082}:8082"
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks:
+      - payment-network
+
+  payment-orchestrator:
+    build:
+      context: ../services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: payment-orchestrator
+    container_name: payment-orchestrator
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8083"
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      HSM_MODE: soft
+    ports:
+      - "${PAYMENT_ORCHESTRATOR_PORT:-8083}:8083"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_started }
+    networks:
+      - payment-network
+
+  fraud-engine:
+    build:
+      context: ../services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: fraud-engine
+    container_name: payment-fraud
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8085"
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+    ports:
+      - "${FRAUD_ENGINE_PORT:-8085}:8085"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks:
+      - payment-network
+
+  reconciliation-worker:
+    build:
+      context: ../services
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: reconciliation-worker
+    container_name: payment-recon
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8084"
+      POSTGRES_HOST: postgres
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      HSM_MODE: soft
+    ports:
+      - "${RECONCILIATION_SERVICE_PORT:-8084}:8084"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_started }
+    networks:
+      - payment-network
+
+# ============================================================================
+# VOLUMES
+# ============================================================================
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  kafka_data:
+    driver: local
+  softhsm_tokens:
+    driver: local
+  softhsm_config:
+    driver: local
+
+# ============================================================================
+# NETWORKS
+# ============================================================================
+networks:
+  payment-network:
+    driver: bridge
+    name: payment-network

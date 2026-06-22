@@ -1,0 +1,62 @@
+# ============================================================================
+# Payment Orchestrator — Phase 1,4,5: Tokenization, 3DS, Capture, Receipts
+# ============================================================================
+server:
+  port: ${PAYMENT_ORCHESTRATOR_PORT:8083}
+
+spring:
+  application:
+    name: payment-orchestrator
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:payment_gateway}
+    username: ${POSTGRES_USER:payment_user}
+    password: ${POSTGRES_PASSWORD:payment_pass_2024}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:redis_pass_2024}
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+
+# Stripe Configuration
+# Default: mock mode — works offline, no Stripe account needed
+# To use real Stripe test mode, set STRIPE_MOCK_MODE=false and provide keys
+stripe:
+  api-key: ${STRIPE_SECRET_KEY:}
+  publishable-key: ${STRIPE_PUBLISHABLE_KEY:}
+  webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
+  mock-mode: ${STRIPE_MOCK_MODE:true}
+
+# HSM for receipt signing
+hsm:
+  mode: ${HSM_MODE:soft}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    com.payment: DEBUG
+    com.stripe: INFO
